@@ -1,34 +1,28 @@
-# SwipeGallery — media review companion
+# SwipeGallery v1.2.0 — Complete source project
 
-SwipeGallery is a companion to Samsung Gallery, not a replacement. It reads existing shared phone media through Android MediaStore. It does not import, move, or duplicate the originals.
+This ZIP is a complete Android Studio/GitHub Actions project based on the SwipeGallery v1.1.0 project, with the v1.2.0 source updates applied.
 
-## Included in this build
-- One review feed combining photos, animated GIFs, and videos.
-- Folder/album filter based on each item's MediaStore relative path (Camera, Screenshots, WhatsApp, Downloads, and other indexed folders).
-- GIF rendering through Coil's GIF decoder.
-- Video preview frames through Coil's video frame decoder. This build shows a preview frame; it does not provide full in-app video playback.
-- Swipe left / Delete requests deletion using Android's system confirmation on Android 11+.
-- Swipe right / Keep marks an item reviewed in app-private preferences. **The original stays exactly where it is in shared storage.**
-- Swipe up / Share opens the native Android Sharesheet with the original media URI.
-- Undo for the most recent Keep action.
-- Refresh and GitHub Actions debug APK workflow.
+## Included
+- Review / Albums / Recycle Bin navigation
+- Photos, GIFs and videos loaded from shared Android MediaStore
+- Swipe left: request Android shared MediaStore trash
+- Swipe right: mark reviewed; original remains in its existing folder
+- Swipe up: Android Sharesheet
+- Shared MediaStore trash query and restore request on Android 11+
+- Album filter and album list
+- Dark AMOLED-oriented Compose UI, card movement/rotation, directional action labels and haptic feedback
+- Version set to 1.2.0
 
-## Build with GitHub Actions
-1. Create a GitHub repository and upload/push the contents of this folder.
-2. Push to the `main` branch, or open **Actions → Android APK → Run workflow**.
-3. Open the completed workflow run and download the `SwipeGallery-debug` artifact.
-4. Install the APK on your Android phone and grant the requested media permissions.
+## Important Android behavior
+- On Android 11+, trash and restore use Android's `MediaStore.createTrashRequest`. Android may show its system approval UI. This is expected and cannot be reliably suppressed by an ordinary app.
+- On Android 10 and older, this build does not silently permanently delete files. Shared MediaStore trash is not available in the same way, so the app reports that the operation is unsupported.
+- Android 13/14+ may grant selected-photo/video access only. The app can only show media that Android has granted it access to.
+- Samsung Gallery may apply its own presentation of the shared Android trash; exact Samsung Gallery behavior can vary by One UI version.
+- Keep only records a review marker. It does not move, rename, copy or delete originals.
+- GIF and video preview behavior depends on Android decoder/device support.
 
-The project uses Android Gradle Plugin 8.7.3, Kotlin 2.0.21, Java 17, and compile SDK 35. Open the folder in a current Android Studio release if building locally.
+## Build
+Open the project in Android Studio, or upload the project contents to the repository root and run the existing Android workflow. The debug APK, if the build succeeds, is produced at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Important storage and permission behaviour
-- Keep is non-destructive: it records only a review marker in app-private preferences. It does not create a new folder or move/copy the media.
-- Delete is destructive only after the user confirms Android's system delete prompt. SwipeGallery cannot bypass that prompt.
-- Share sends the existing content URI to the selected app; it does not create a second permanent copy itself. The receiving app may make its own copy according to its behaviour.
-- Android 14+ can grant access to selected media only. To see the full library, choose full photo and video access in the Android permission prompt/settings. If selected-only access is granted, only accessible items can appear.
-- MediaStore only lists media indexed and accessible to the app. Cloud-only items that have not been downloaded/indexed locally may not appear.
-- The video card displays a frame preview. Native playback can be added in a later iteration.
-- Review markers are stored against media URIs. If an item is moved/re-imported and its URI changes, it may appear unreviewed.
-
-## Test safely
-This is a test build, not a production release. First test Keep, Undo, GIF display, video preview, and Share on non-critical files. Do not test Delete on anything you need to keep. The Android system confirmation is the final safeguard for deletion.
+## Validation status
+This is a source update, not a claim that a release APK has been built or tested on a physical Samsung device. Run a build and test the trash/restore prompts and media permissions on the target phone before relying on it.

@@ -1,7 +1,6 @@
 package com.swipegallery
 
 import android.Manifest
-import android.app.RecoverableSecurityException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -12,34 +11,48 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
-import coil.request.ImageRequest
 import coil.decode.VideoFrameDecoder
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+private val Ink = Color(0xFF080B0A)
+private val Panel = Color(0xFF151B18)
+private val Panel2 = Color(0xFF202923)
+private val Mint = Color(0xFF9BE7B0)
+private val Red = Color(0xFFFF6470)
+private val Yellow = Color(0xFFFFD166)
+private val Green = Color(0xFF65D69A)
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: MediaRepository
@@ -59,255 +72,364 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF9BE7B0),
-                    background = Color(0xFF101410),
-                    surface = Color(0xFF1A211C)
+                    primary = Mint, background = Ink, surface = Panel,
+                    onBackground = Color.White, onSurface = Color.White
                 )
-            ) { SwipeGalleryScreen() }
+            ) { SwipeGalleryApp() }
         }
     }
 
     @Composable
-    private fun SwipeGalleryScreen() {
-        var media by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    private fun SwipeGalleryApp() {
+        var allMedia by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+        var trashMedia by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+        var tab by remember { mutableStateOf("Review") }
+        var album by remember { mutableStateOf("All albums") }
+        var status by remember { mutableStateOf("Your originals stay in Samsung Gallery.") }
+        var lastKept by remember { mutableStateOf<String?>(null) }
         var currentIndex by remember { mutableIntStateOf(0) }
-        var albumFilter by remember { mutableStateOf("All media") }
-        var status by remember { mutableStateOf("Allow access to your photos and videos to begin.") }
-        var lastReviewed by remember { mutableStateOf<String?>(null) }
-        var dragX by remember { mutableFloatStateOf(0f) }
-        var dragY by remember { mutableFloatStateOf(0f) }
+        var permissionReady by remember { mutableStateOf(false) }
+        var albumMenu by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+        val haptics = LocalHapticFeedback.current
 
         val permissions = when {
             Build.VERSION.SDK_INT >= 34 -> arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
             )
             Build.VERSION.SDK_INT >= 33 -> arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO
+                Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO
             )
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
         suspend fun refresh() {
-            media = withContext(Dispatchers.IO) { repository.loadAllMedia() }
+            val pair = withContext(Dispatchers.IO) {
+                repository.loadAllMedia(false) to repository.loadAllMedia(true)
+            }
+            allMedia = pair.first
+            trashMedia = pair.second
             currentIndex = 0
         }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
-        ) { grants ->
-            if (grants.values.any { it }) {
-                status = "Media access granted."
-                scope.launch { refresh() }
-            } else status = "Allow photo/video access in Android settings to review your media."
+        ) { result ->
+            permissionReady = result.values.any { it }
+            if (permissionReady) scope.launch { refresh() }
+            else status = "Media permission is needed to show your gallery."
         }
 
-        val deleteLauncher = rememberLauncherForActivityResult(
+        val mediaActionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartIntentSenderForResult()
         ) { result ->
-            if (result.resultCode == RESULT_OK) {
-                status = "Item deleted from shared phone storage."
-                lastReviewed = null
-                scope.launch { refresh() }
-            } else status = "Delete cancelled — your file was kept."
+            status = if (result.resultCode == RESULT_OK) {
+                "Gallery updated."
+            } else {
+                "No changes made. Your media is still safe."
+            }
+            scope.launch { refresh() }
         }
-
-        val filtered = remember(media, albumFilter) {
-            if (albumFilter == "All media") media else media.filter { it.album == albumFilter }
-        }
-        val visible = filtered.filterNot { reviewStore.isReviewed(it.key) }
-        val item = visible.getOrNull(currentIndex)
 
         LaunchedEffect(Unit) {
-            val imageGranted = ContextCompat.checkSelfPermission(
-                this@MainActivity, Manifest.permission.READ_MEDIA_IMAGES
-            ) == PackageManager.PERMISSION_GRANTED
-            val videoGranted = ContextCompat.checkSelfPermission(
-                this@MainActivity, Manifest.permission.READ_MEDIA_VIDEO
-            ) == PackageManager.PERMISSION_GRANTED
-            val selectedGranted = Build.VERSION.SDK_INT >= 34 &&
-                ContextCompat.checkSelfPermission(
-                    this@MainActivity, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-                ) == PackageManager.PERMISSION_GRANTED
-            val legacyReadGranted = Build.VERSION.SDK_INT < 33 &&
-                ContextCompat.checkSelfPermission(
-                    this@MainActivity, Manifest.permission.READ_EXTERNAL_STORAGE
-                ) == PackageManager.PERMISSION_GRANTED
-            val legacyWriteGranted = Build.VERSION.SDK_INT > 28 ||
-                ContextCompat.checkSelfPermission(
-                    this@MainActivity, Manifest.permission.WRITE_EXTERNAL_STORAGE
-                ) == PackageManager.PERMISSION_GRANTED
-            val legacyGranted = legacyReadGranted && legacyWriteGranted
-            if (imageGranted || videoGranted || selectedGranted || legacyGranted) refresh()
-            else permissionLauncher.launch(permissions)
+            val hasAnyRead = permissions.any {
+                ContextCompat.checkSelfPermission(this@MainActivity, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (hasAnyRead) {
+                permissionReady = true
+                refresh()
+            } else permissionLauncher.launch(permissions)
         }
 
-        fun markAndAdvance(target: MediaItem) {
+        val albums = remember(allMedia) {
+            listOf("All albums") + allMedia.map { it.album }.distinct().sorted()
+        }
+        val filtered = remember(allMedia, album) {
+            if (album == "All albums") allMedia else allMedia.filter { it.album == album }
+        }
+        val pending = filtered.filterNot { reviewStore.isReviewed(it.key) }
+        val item = pending.getOrNull(currentIndex)
+
+        fun keep(target: MediaItem) {
             reviewStore.markReviewed(target.key)
-            lastReviewed = target.key
-            status = "Kept safely — original file remains in your gallery."
+            lastKept = target.key
             currentIndex = 0
+            status = "Kept — original remains exactly where it was."
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
 
         fun share(target: MediaItem) {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = target.mimeType ?: if (target.isVideo) "video/*" else "image/*"
-                putExtra(Intent.EXTRA_STREAM, target.uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(intent, "Share media"))
+            runCatching {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = target.mimeType ?: if (target.isVideo) "video/*" else "image/*"
+                    putExtra(Intent.EXTRA_STREAM, target.uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, "Share media"))
+                status = "Choose an app to share this original file."
+            }.onFailure { status = "Couldn't open sharing: ${it.message}" }
         }
 
-        fun delete(target: MediaItem) {
-            try {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val request = MediaStore.createDeleteRequest(contentResolver, listOf(target.uri))
-                    deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                } else {
-                    val deleted = contentResolver.delete(target.uri, null, null)
-                    status = if (deleted > 0) "Item deleted." else "Item was not deleted."
-                    scope.launch { refresh() }
-                }
-            } catch (e: RecoverableSecurityException) {
-                deleteLauncher.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
-            } catch (e: Exception) {
-                status = "Couldn't delete item: ${e.message ?: "permission required"}"
+        fun trash(target: MediaItem) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                runCatching {
+                    val request = MediaStore.createTrashRequest(contentResolver, listOf(target.uri), true)
+                    mediaActionLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }.onFailure { status = "Couldn't move item to Gallery trash: ${it.message}" }
+            } else {
+                status = "Shared Gallery Recycle Bin requires Android 11 or newer. No file was deleted."
             }
+        }
+
+        fun restore(target: MediaItem) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                runCatching {
+                    val request = MediaStore.createTrashRequest(contentResolver, listOf(target.uri), false)
+                    mediaActionLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }.onFailure { status = "Couldn't restore item: ${it.message}" }
+            } else status = "Restore from shared trash is not supported on this Android version."
         }
 
         Column(
-            Modifier.fillMaxSize().background(Color(0xFF101410)).padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            Modifier.fillMaxSize().background(Ink).padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("SwipeGallery", style = MaterialTheme.typography.headlineMedium)
-                    Text("Your gallery companion", color = Color.LightGray)
-                }
-                IconButton(onClick = {
-                    lastReviewed?.let { key ->
-                        reviewStore.unmarkReviewed(key)
-                        lastReviewed = null
-                        currentIndex = 0
-                        status = "Last keep action undone."
-                    }
-                }, enabled = lastReviewed != null) {
-                    Icon(Icons.Default.Undo, contentDescription = "Undo keep")
+                    Text("SWIPEGALLERY", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text(
+                        when (tab) { "Albums" -> "Your albums"; "Recycle Bin" -> "Recently deleted"; else -> "One swipe at a time." },
+                        fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Color.White
+                    )
                 }
                 IconButton(onClick = { scope.launch { refresh() } }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh gallery")
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Mint)
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-            val albums = listOf("All media") + media.map { it.album }.distinct().sorted()
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                OutlinedButton(onClick = { expanded = true }) {
-                    Icon(Icons.Default.Folder, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(albumFilter)
-                }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    albums.forEach { album ->
-                        DropdownMenuItem(text = { Text(album) }, onClick = {
-                            albumFilter = album
-                            currentIndex = 0
-                            expanded = false
-                        })
-                    }
-                }
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NavPill("Review", tab == "Review", Modifier.weight(1f)) { tab = "Review"; currentIndex = 0 }
+                NavPill("Albums", tab == "Albums", Modifier.weight(1f)) { tab = "Albums" }
+                NavPill("Recycle Bin", tab == "Recycle Bin", Modifier.weight(1f)) { tab = "Recycle Bin" }
             }
+            Spacer(Modifier.height(14.dp))
 
-            Spacer(Modifier.height(12.dp))
-            Text("${visible.size} items left to review", color = Color(0xFF9BE7B0))
-            Spacer(Modifier.height(12.dp))
-
-            if (item != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().weight(1f).pointerInput(item.key) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                when {
-                                    dragX < -100f -> delete(item)
-                                    dragX > 100f -> markAndAdvance(item)
-                                    dragY < -100f -> share(item)
+            when (tab) {
+                "Review" -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${pending.size} to review", color = Mint, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            OutlinedButton(onClick = { albumMenu = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)) {
+                                Icon(Icons.Default.FolderOpen, null, tint = Mint)
+                                Spacer(Modifier.width(6.dp))
+                                Text(album, maxLines = 1)
+                                Icon(Icons.Default.ExpandMore, null)
+                            }
+                            DropdownMenu(expanded = albumMenu, onDismissRequest = { albumMenu = false }) {
+                                albums.forEach { name ->
+                                    DropdownMenuItem(text = { Text(name) }, onClick = {
+                                        album = name; currentIndex = 0; albumMenu = false
+                                    })
                                 }
-                                dragX = 0f
-                                dragY = 0f
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                dragX += amount.x
-                                dragY += amount.y
                             }
-                        )
-                    },
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        val request = remember(item.key) {
-                            ImageRequest.Builder(this@MainActivity)
-                                .data(item.uri)
-                                .crossfade(true)
-                                .build()
                         }
-                        AsyncImage(
-                            model = request,
-                            imageLoader = mediaLoader,
-                            contentDescription = item.name,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
-                        )
-                        Surface(
-                            Modifier.align(Alignment.TopStart).padding(12.dp),
-                            color = Color(0xCC101410), shape = RoundedCornerShape(50)
-                        ) {
-                            Text(item.kindLabel, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                color = Color(0xFF9BE7B0), style = MaterialTheme.typography.labelMedium)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (item != null) {
+                        val dragX = remember(item.key) { Animatable(0f) }
+                        val dragY = remember(item.key) { Animatable(0f) }
+                        val rotation = (dragX.value / 28f).coerceIn(-16f, 16f)
+                        val dominant = if (abs(dragX.value) > abs(dragY.value)) dragX.value else -dragY.value
+                        val overlayColor = when {
+                            dragX.value < -45f -> Red
+                            dragX.value > 45f -> Green
+                            dragY.value < -45f -> Yellow
+                            else -> Color.Transparent
                         }
-                        Surface(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                            color = Color(0xCC101410)
+                        val stamp = when {
+                            dragX.value < -45f -> "DELETE"
+                            dragX.value > 45f -> "KEEP"
+                            dragY.value < -45f -> "SHARE"
+                            else -> ""
+                        }
+
+                        Card(
+                            Modifier.fillMaxWidth().weight(1f)
+                                .graphicsLayer {
+                                    translationX = dragX.value
+                                    translationY = dragY.value
+                                    rotationZ = rotation
+                                    val intensity = (abs(dominant) / 900f).coerceIn(0f, 0.07f)
+                                    scaleX = 1f - intensity
+                                    scaleY = 1f - intensity
+                                }
+                                .pointerInput(item.key) {
+                                    var x = 0f
+                                    var y = 0f
+                                    detectDragGestures(
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            x += amount.x; y += amount.y
+                                            scope.launch { dragX.snapTo(x) }
+                                            scope.launch { dragY.snapTo(y) }
+                                            if (abs(x) > 90f || abs(y) > 90f) {
+                                                // Threshold feedback is intentionally light to avoid repeated vibration.
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            val dx = x; val dy = y
+                                            scope.launch {
+                                                when {
+                                                    dx < -150f && abs(dx) > abs(dy) * 1.15f -> {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); trash(item)
+                                                    }
+                                                    dx > 150f && abs(dx) > abs(dy) * 1.15f -> {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); keep(item)
+                                                    }
+                                                    dy < -150f && abs(dy) > abs(dx) * 1.15f -> {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); share(item)
+                                                    }
+                                                }
+                                                dragX.animateTo(0f, spring()); dragY.animateTo(0f, spring())
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            scope.launch { dragX.animateTo(0f); dragY.animateTo(0f) }
+                                        }
+                                    )
+                                },
+                            shape = RoundedCornerShape(30.dp),
+                            colors = CardDefaults.cardColors(containerColor = Panel)
                         ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(item.name, maxLines = 1)
-                                Text(item.relativePath, color = Color.LightGray,
-                                    style = MaterialTheme.typography.bodySmall)
+                            Box(Modifier.fillMaxSize()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(this@MainActivity).data(item.uri).crossfade(true).build(),
+                                    imageLoader = mediaLoader,
+                                    contentDescription = item.name,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
+                                )
+                                Box(Modifier.align(Alignment.TopStart).padding(14.dp).clip(CircleShape).background(Panel2).padding(horizontal = 13.dp, vertical = 7.dp)) {
+                                    Text(item.kindLabel, color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (stamp.isNotEmpty()) {
+                                    Text(
+                                        stamp, color = overlayColor, fontSize = 30.sp, fontWeight = FontWeight.Black,
+                                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
+                                    )
+                                }
+                                Column(
+                                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                        .background(Color(0xDD080B0A)).padding(16.dp)
+                                ) {
+                                    Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(item.relativePath.ifBlank { item.album }, color = Color.LightGray, fontSize = 12.sp)
+                                }
+                                if (overlayColor != Color.Transparent) {
+                                    Box(Modifier.fillMaxSize().background(overlayColor.copy(alpha = 0.10f)))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            ActionButton("Delete", Red, Icons.Default.Delete) { trash(item) }
+                            ActionButton("Keep", Green, Icons.Default.Check) { keep(item) }
+                            ActionButton("Share", Yellow, Icons.Default.Share) { share(item) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("← Delete     → Keep     ↑ Share", Modifier.fillMaxWidth(), color = Color.LightGray, fontSize = 12.sp)
+                    } else {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.CheckCircle, null, tint = Mint, modifier = Modifier.size(54.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text(if (allMedia.isEmpty()) "No media found" else "You're all caught up!", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                Text(status, color = Color.LightGray)
+                                Spacer(Modifier.height(14.dp))
+                                OutlinedButton(onClick = { scope.launch { refresh() } }) { Text("Refresh") }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    FilledTonalButton(onClick = { delete(item) }) {
-                        Icon(Icons.Default.Delete, contentDescription = null); Text(" Delete")
-                    }
-                    FilledTonalButton(onClick = { markAndAdvance(item) }) {
-                        Icon(Icons.Default.Folder, contentDescription = null); Text(" Keep")
-                    }
-                    FilledTonalButton(onClick = { share(item) }) {
-                        Icon(Icons.Default.Share, contentDescription = null); Text(" Share")
+                "Albums" -> {
+                    if (albums.size <= 1) EmptyPanel("No albums found yet.")
+                    else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        albums.drop(1).forEach { name ->
+                            Surface(
+                                onClick = { album = name; tab = "Review"; currentIndex = 0 },
+                                color = Panel, shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Folder, null, tint = Mint)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                    Text("${allMedia.count { it.album == name }}", color = Mint)
+                                    Icon(Icons.Default.ChevronRight, null, tint = Color.Gray)
+                                }
+                            }
+                        }
                     }
                 }
-                Text("Swipe left: delete  •  Right: keep  •  Up: share",
-                    color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
-            } else {
-                Spacer(Modifier.weight(1f))
-                Text(if (media.isEmpty()) "No media found" else "You're all caught up! 🎉",
-                    style = MaterialTheme.typography.headlineSmall)
-                Text(status, color = Color.LightGray)
-                Spacer(Modifier.weight(1f))
-                OutlinedButton(onClick = { scope.launch { refresh() } }) { Text("Refresh gallery") }
+                else -> {
+                    if (Build.VERSION.SDK_INT < 30) {
+                        EmptyPanel("Android 11 or newer is required to view the shared Gallery Recycle Bin.")
+                    } else if (trashMedia.isEmpty()) {
+                        EmptyPanel("Nothing in your shared Recycle Bin.")
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            trashMedia.forEach { deleted ->
+                                Surface(color = Panel, shape = RoundedCornerShape(18.dp)) {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        AsyncImage(
+                                            model = deleted.uri, imageLoader = mediaLoader,
+                                            contentDescription = deleted.name,
+                                            modifier = Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(deleted.name, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                                            Text(deleted.album, color = Color.Gray, fontSize = 11.sp)
+                                        }
+                                        TextButton(onClick = { restore(deleted) }) { Text("Restore", color = Mint) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
-            Text(status, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
-            Text("Keep never moves or deletes your originals. Samsung Gallery stays your main app.",
-                color = Color(0xFF9BE7B0), style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(10.dp))
+            Text(status, color = Color.Gray, fontSize = 11.sp, maxLines = 2)
+            Spacer(Modifier.height(4.dp))
+            Text("Your originals stay in shared phone storage. Keep never moves or copies files.", color = Mint, fontSize = 10.sp)
+        }
+    }
+
+    @Composable
+    private fun NavPill(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+        Surface(onClick = onClick, modifier = modifier, color = if (selected) Panel2 else Panel, shape = RoundedCornerShape(14.dp)) {
+            Text(label, Modifier.padding(vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = if (selected) Mint else Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    @Composable
+    private fun ActionButton(label: String, tint: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+        FilledTonalButton(onClick = onClick, colors = ButtonDefaults.filledTonalButtonColors(containerColor = tint.copy(alpha = 0.16f), contentColor = tint)) {
+            Icon(icon, contentDescription = null)
+            Spacer(Modifier.width(5.dp))
+            Text(label)
+        }
+    }
+
+    @Composable
+    private fun EmptyPanel(message: String) {
+        Box(Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
+            Text(message, color = Color.LightGray)
         }
     }
 }
