@@ -315,10 +315,10 @@ class MainActivity : ComponentActivity() {
                                             scope.launch { dragY.snapTo(y) }
                                             val nextZone = zoneFor(x, y, size.width * 0.18f)
                                             if (nextZone != activeZone && nextZone != null) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             }
                                             if (nextZone == null && activeZone != null) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdDeactivate)
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                             activeZone = nextZone
                                         },
