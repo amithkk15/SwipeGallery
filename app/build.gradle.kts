@@ -12,8 +12,28 @@ android {
         applicationId = "com.swipegallery"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
+    }
+
+    signingConfigs {
+        create("stableDebug") {
+            val keyFile = file("debug.keystore")
+            if (keyFile.exists()) {
+                storeFile = keyFile
+                storePassword = System.getenv("SWIPEGALLERY_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SWIPEGALLERY_KEY_ALIAS")
+                keyPassword = System.getenv("SWIPEGALLERY_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            if (file("debug.keystore").exists()) {
+                signingConfig = signingConfigs.getByName("stableDebug")
+            }
+        }
     }
 
     buildFeatures { compose = true }
@@ -37,5 +57,7 @@ dependencies {
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
