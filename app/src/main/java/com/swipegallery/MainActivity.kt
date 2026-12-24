@@ -2,6 +2,15 @@ package com.swipegallery
 
 import android.Manifest
 import android.content.Intent
+import android.content.ContentValues
+import android.net.Uri
+import android.provider.Settings
+import androidx.media3.common.MediaItem as PlayerMediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.DisposableEffect
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +43,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -172,18 +182,38 @@ class MainActivity : ComponentActivity() {
         }
 
         fun trash(target: MediaItem) {
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this@MainActivity)) {
+                runCatching {
+                    val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+                    contentResolver.update(target.uri, values, null, null)
+                    status = "Moved to your shared Gallery Recycle Bin."
+                    scope.launch { refresh() }
+                }.onFailure { status = "Couldn't move item to Gallery trash: ${it.message}" }
+            } else if (Build.VERSION.SDK_INT >= 31) {
+                status = "Enable Manage media once in Android settings to avoid repeated trash confirmations."
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).setData(Uri.parse("package:$packageName")))
+                }.onFailure { status = "Open Settings → Apps → Special app access → Manage media for SwipeGallery." }
+            } else if (Build.VERSION.SDK_INT >= 30) {
                 runCatching {
                     val request = MediaStore.createTrashRequest(contentResolver, listOf(target.uri), true)
                     mediaActionLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                 }.onFailure { status = "Couldn't move item to Gallery trash: ${it.message}" }
-            } else {
-                status = "Shared Gallery Recycle Bin requires Android 11 or newer. No file was deleted."
-            }
+            } else status = "Shared Gallery Recycle Bin requires Android 11 or newer. No file was deleted."
         }
 
         fun restore(target: MediaItem) {
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this@MainActivity)) {
+                runCatching {
+                    val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 0) }
+                    contentResolver.update(target.uri, values, null, null)
+                    status = "Restored to its original Gallery location."
+                    scope.launch { refresh() }
+                }.onFailure { status = "Couldn't restore item: ${it.message}" }
+            } else if (Build.VERSION.SDK_INT >= 31) {
+                status = "Enable Manage media in Android settings, then tap Restore again."
+                runCatching { startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA).setData(Uri.parse("package:$packageName"))) }
+            } else if (Build.VERSION.SDK_INT >= 30) {
                 runCatching {
                     val request = MediaStore.createTrashRequest(contentResolver, listOf(target.uri), false)
                     mediaActionLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
@@ -242,16 +272,18 @@ class MainActivity : ComponentActivity() {
                         val dragY = remember(item.key) { Animatable(0f) }
                         val rotation = (dragX.value / 28f).coerceIn(-16f, 16f)
                         val dominant = if (abs(dragX.value) > abs(dragY.value)) dragX.value else -dragY.value
+                        val horizontalGesture = abs(dragX.value) >= abs(dragY.value) * 1.35f
+                        val verticalGesture = abs(dragY.value) >= abs(dragX.value) * 1.35f
                         val overlayColor = when {
-                            dragX.value < -45f -> Red
-                            dragX.value > 45f -> Green
-                            dragY.value < -45f -> Yellow
+                            dragX.value < -65f && horizontalGesture -> Red
+                            dragX.value > 65f && horizontalGesture -> Green
+                            dragY.value < -65f && verticalGesture -> Yellow
                             else -> Color.Transparent
                         }
                         val stamp = when {
-                            dragX.value < -45f -> "DELETE"
-                            dragX.value > 45f -> "KEEP"
-                            dragY.value < -45f -> "SHARE"
+                            dragX.value < -65f && horizontalGesture -> "DELETE"
+                            dragX.value > 65f && horizontalGesture -> "KEEP"
+                            dragY.value < -65f && verticalGesture -> "SHARE"
                             else -> ""
                         }
 
@@ -268,29 +300,35 @@ class MainActivity : ComponentActivity() {
                                 .pointerInput(item.key) {
                                     var x = 0f
                                     var y = 0f
+                                    var activeZone: String? = null
+                                    fun zoneFor(dx: Float, dy: Float, threshold: Float): String? = when {
+                                        dx <= -threshold && abs(dx) >= abs(dy) * 1.35f -> "DELETE"
+                                        dx >= threshold && abs(dx) >= abs(dy) * 1.35f -> "KEEP"
+                                        dy <= -threshold && abs(dy) >= abs(dx) * 1.35f -> "SHARE"
+                                        else -> null
+                                    }
                                     detectDragGestures(
                                         onDrag = { change, amount ->
                                             change.consume()
                                             x += amount.x; y += amount.y
                                             scope.launch { dragX.snapTo(x) }
                                             scope.launch { dragY.snapTo(y) }
-                                            if (abs(x) > 90f || abs(y) > 90f) {
-                                                // Threshold feedback is intentionally light to avoid repeated vibration.
+                                            val nextZone = zoneFor(x, y, size.width * 0.18f)
+                                            if (nextZone != activeZone && nextZone != null) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                                             }
+                                            if (nextZone == null && activeZone != null) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdDeactivate)
+                                            }
+                                            activeZone = nextZone
                                         },
                                         onDragEnd = {
                                             val dx = x; val dy = y
                                             scope.launch {
-                                                when {
-                                                    dx < -150f && abs(dx) > abs(dy) * 1.15f -> {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); trash(item)
-                                                    }
-                                                    dx > 150f && abs(dx) > abs(dy) * 1.15f -> {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); keep(item)
-                                                    }
-                                                    dy < -150f && abs(dy) > abs(dx) * 1.15f -> {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress); share(item)
-                                                    }
+                                                when (zoneFor(dx, dy, size.width * 0.22f)) {
+                                                    "DELETE" -> trash(item)
+                                                    "KEEP" -> keep(item)
+                                                    "SHARE" -> share(item)
                                                 }
                                                 dragX.animateTo(0f, spring()); dragY.animateTo(0f, spring())
                                             }
@@ -304,21 +342,36 @@ class MainActivity : ComponentActivity() {
                             colors = CardDefaults.cardColors(containerColor = Panel)
                         ) {
                             Box(Modifier.fillMaxSize()) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(this@MainActivity).data(item.uri).crossfade(true).build(),
-                                    imageLoader = mediaLoader,
-                                    contentDescription = item.name,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
-                                )
+                                if (item.isVideo) {
+                                    VideoPreview(item.uri)
+                                } else {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(this@MainActivity).data(item.uri).crossfade(true).build(),
+                                        imageLoader = mediaLoader,
+                                        contentDescription = item.name,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
                                 Box(Modifier.align(Alignment.TopStart).padding(14.dp).clip(CircleShape).background(Panel2).padding(horizontal = 13.dp, vertical = 7.dp)) {
                                     Text(item.kindLabel, color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 if (stamp.isNotEmpty()) {
-                                    Text(
-                                        stamp, color = overlayColor, fontSize = 30.sp, fontWeight = FontWeight.Black,
-                                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
-                                    )
+                                    Surface(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        color = overlayColor.copy(alpha = 0.94f),
+                                        shape = RoundedCornerShape(18.dp),
+                                        shadowElevation = 12.dp
+                                    ) {
+                                        Row(Modifier.padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = when (stamp) { "DELETE" -> Icons.Default.Delete; "KEEP" -> Icons.Default.CheckCircle; else -> Icons.Default.Share },
+                                                contentDescription = null, tint = Ink, modifier = Modifier.size(30.dp)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(stamp, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                                        }
+                                    }
                                 }
                                 Column(
                                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -407,6 +460,32 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(4.dp))
             Text("Your originals stay in shared phone storage. Keep never moves or copies files.", color = Mint, fontSize = 10.sp)
         }
+    }
+
+
+    @Composable
+    private fun VideoPreview(uri: Uri) {
+        val context = this@MainActivity
+        val player = remember(uri) {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(PlayerMediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = 0f
+                prepare()
+                playWhenReady = true
+            }
+        }
+        DisposableEffect(player) { onDispose { player.release() } }
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply {
+                useController = false
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                this.player = player
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            } },
+            update = { it.player = player },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     @Composable
